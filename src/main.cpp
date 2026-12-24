@@ -1,8 +1,10 @@
 #include "games101/platform/window.hpp"
 #include "games101/renderer/framebuffer.hpp"
 #include "games101/renderer/rasterizer.hpp"
+#include "games101/math/transform.hpp"
 
 #include <algorithm>
+#include <chrono>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -14,25 +16,25 @@
 
 namespace {
 
-// 两个三角形的深度沿相反方向变化，重叠区域内能看到遮挡关系反转。
+// 一个三维三角形经过 Model、View、Projection 和视口变换后进入光栅化器。
 void draw_scene(games101::Framebuffer& frame) {
-    const float cx = frame.width() * 0.5f;
-    const float cy = frame.height() * 0.5f;
-    const float scale = (std::min)(frame.width() / 1.30f, static_cast<float>(frame.height()));
-    const auto vertex = [=](float x, float y, float z, games101::Color color) {
-        return games101::ScreenVertex{cx + x * scale, cy + y * scale, z, color};
-    };
+    using namespace games101::math;
+    const float aspect = static_cast<float>(frame.width()) / frame.height();
+    const auto now = std::chrono::steady_clock::now();
+    static const auto start = now;
+    const float seconds = std::chrono::duration<float>(now - start).count();
+
+    const Mat4 model = rotation_y(seconds * 0.9f);
+    const Mat4 view = look_at({0.0f, 0.0f, 3.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f});
+    const Mat4 projection = perspective(radians(60.0f), aspect, 0.1f, 100.0f);
+    const Mat4 mvp = projection * view * model;
 
     frame.clear({13, 19, 37});
-    games101::draw_triangle(frame,
-        vertex(-0.55f, -0.24f, -0.7f, {255,  59, 110}),
-        vertex( 0.36f, -0.34f,  0.6f, {255, 107,  42}),
-        vertex(-0.12f,  0.42f,  0.0f, {255, 233, 110}));
-
-    games101::draw_triangle(frame,
-        vertex(-0.37f,  0.21f,  0.6f, { 55, 119, 255}),
-        vertex( 0.16f, -0.42f, -0.1f, {113,  61, 244}),
-        vertex( 0.55f,  0.32f, -0.7f, { 40, 255, 216}));
+    games101::draw_transformed_triangle(frame,
+        {{-0.9f, -0.75f, 0.0f}, {255, 70, 110}},
+        {{ 0.9f, -0.75f, 0.0f}, {255, 140, 45}},
+        {{ 0.0f,  0.9f, 0.0f}, {255, 235, 110}},
+        mvp);
 }
 
 // CPU 已经确定每个像素的颜色，OpenGL 只负责把数据送到窗口后缓冲区。
