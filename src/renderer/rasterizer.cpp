@@ -5,6 +5,10 @@
 #include <utility>
 
 namespace games101 {
+
+VertexColor::VertexColor(float red, float green, float blue) : r(red), g(green), b(blue) {}
+VertexColor::VertexColor(Color color) : r(color.r), g(color.g), b(color.b) {}
+
 namespace {
 
 // 二维叉积 AB × AP：正值表示 P 在有向边 AB 左侧，绝对值是三角形面积的两倍。
@@ -24,7 +28,9 @@ bool inside(double value, bool include_edge) {
 }
 
 bool finite(const ScreenVertex& v) {
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)
+        && std::isfinite(v.inverse_w) && v.inverse_w > 0
+        && std::isfinite(v.color.r) && std::isfinite(v.color.g) && std::isfinite(v.color.b);
 }
 
 } // namespace
@@ -63,11 +69,17 @@ void draw_triangle(Framebuffer& frame, ScreenVertex a, ScreenVertex b, ScreenVer
                 continue;
             }
 
-            // 4. 子三角形面积 / 总面积 = 重心坐标。用相同的权重插值深度和 RGB。
+            // 4. 顶点深度已经是 z_clip / w，在屏幕空间直接线性插值。
             const double alpha = wa / area, beta = wb / area, gamma = wc / area;
             const float z = static_cast<float>(alpha * a.z + beta * b.z + gamma * c.z);
+
+            // 5. 颜色需要透视校正：先插值 color / w 和 1 / w，再相除。
+            const double qa = alpha * a.inverse_w;
+            const double qb = beta * b.inverse_w;
+            const double qc = gamma * c.inverse_w;
+            const double q = qa + qb + qc;
             const auto channel = [=](double u, double v, double w) {
-                const double value = alpha * u + beta * v + gamma * w;
+                const double value = (qa * u + qb * v + qc * w) / q;
                 return static_cast<std::uint8_t>(std::clamp(value, 0.0, 255.0) + 0.5);
             };
             const Color color{channel(a.color.r, b.color.r, c.color.r),

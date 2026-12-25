@@ -4,7 +4,7 @@
 
 ## 中文版
 
-这是一个从零实现的 GAMES101 CPU 软件渲染器。当前项目已经包含数学库、GLFW 窗口、CPU 帧缓冲区和三角形光栅化器。OpenGL 只负责把 CPU 生成的像素显示到窗口中，核心渲染算法由项目自己的 C++ 代码完成。
+这是一个从零实现的 GAMES101 CPU 软件渲染器。当前项目包含数学库、GLFW 窗口、CPU 帧缓冲区、三角形光栅化器和 OBJ 网格加载器。OpenGL 只负责把 CPU 生成的像素显示到窗口中，核心渲染算法由项目自己的 C++ 代码完成。
 
 ### 数学约定
 
@@ -36,21 +36,41 @@ ctest --test-dir build -C Debug --output-on-failure
 
 `include/games101/math/` 和 `src/math/` 中的数学库不依赖第三方库。
 
+### OBJ 网格
+
+默认场景是旋转的彩色立方体。CMake 会将 `assets/cube.obj` 复制到可执行文件旁的 `assets/`。用 `--obj` 指定自己的文件时，相对路径以当前工作目录为准。模型在进入渲染循环前加载一次，按包围盒中心平移，再按最远顶点的距离等比缩放。
+
+```powershell
+.\bin\renderer.exe --obj .\assets\cube.obj
+```
+
+1. `src/renderer/obj_loader.cpp` 读取位置 `v`、二维纹理坐标 `vt`、法线 `vn` 和面 `f`。支持 `v`、`v/vt`、`v//vn`、`v/vt/vn` 四种面顶点写法。正索引从 1 开始，负索引从当前行之前的最后一项倒数。
+2. `Mesh` 按位置、UV、法线的索引组合复用顶点。同一个角属于三个面，每个面的法线不同，所以立方体的 8 个位置对应 24 个渲染顶点。每个四边形 ABCD 拆成 ABC 和 ACD，共 12 个三角形。
+3. `src/renderer/mesh_renderer.cpp` 的 `draw_mesh` 按索引取出三个顶点，调用 `draw_transformed_triangle`。默认使用顶点颜色。窗口演示选择 `MeshColor::FaceDirection`，用两条边的叉积确定面朝向并分配预览色。
+
+目前只保证凸多边形能正确拆分。加载器会保存 UV 和法线，暂未实现纹理采样、MTL 材质和光照。
+
 ### CPU 三角形光栅化
 
-窗口中会显示一个由 CPU 光栅化的三维三角形，并绕 Y 轴持续旋转。调整窗口大小，可以看到三角形保持居中并维持比例。
+使用 `--triangle` 观察绕 Y 轴旋转的彩色三角形。使用 `--clip-demo` 将近平面距离从 0.1 调到 2.75。相机到模型原点的距离为 3，旋转时较近的角会穿过近平面，剩下的部分仍然可见。
 
-`src/main.cpp` 中的 `draw_scene` 提供屏幕空间顶点。每个 `ScreenVertex` 包含像素坐标、深度和 RGB 颜色。`src/renderer/rasterizer.cpp` 中的 `draw_triangle` 完全运行在 CPU 上。
+```powershell
+.\bin\renderer.exe --triangle
+.\bin\renderer.exe --clip-demo
+```
 
-当前窗口中的三角形已经使用三维顶点。`src/renderer/pipeline.cpp` 将 `Vertex` 乘以 MVP 矩阵，执行透视除法，并把 NDC 坐标映射到帧缓冲区像素坐标。`src/main.cpp` 每帧更新 Y 轴旋转角度，因此可以看到三角形持续旋转。
+`src/main.cpp` 的 `draw_scene` 提供模型空间顶点和 MVP 矩阵。`src/renderer/pipeline.cpp` 先得到带有 w 的 `ClipVertex`，再用 Sutherland–Hodgman 算法依次裁剪六个平面，保留满足 `-w <= x, y, z <= w` 的部分。
+
+以近平面为例，令 `d = z + w`。边的两端位于平面两侧时，用 `t = d0 / (d0 - d1)` 插值得到交点的位置和颜色。裁剪完成后再除以 w，将 NDC 映射到屏幕。若结果是四边形 ABCD，就把 ABC 和 ACD 分别交给 `draw_triangle`。
 
 光栅化过程分为以下几步。
 
 1. 统一顶点绕序，并将三角形包围盒限制在帧缓冲区范围内。
 2. 在像素中心 `(x + 0.5, y + 0.5)` 计算三条边的有向边函数。Top-Left Rule 用于处理共享边，避免相邻三角形重复覆盖同一个采样点。
-3. 将三个边函数除以三角形的有向面积，得到重心坐标。利用重心坐标插值颜色和深度，再进行深度测试并写入像素。
+3. 将三个边函数值除以三角形有向面积的两倍，得到屏幕重心坐标。用它们直接插值 `z_ndc`，保持与深度缓冲区相同的坐标约定。
+4. 对颜色进行透视校正。分别插值 `color / w` 和 `1 / w`，再将前者除以后者。通过深度测试的像素才会更新颜色和深度。
 
-当前版本使用屏幕空间中的仿射插值，每个像素采样一次，并且不进行背面剔除。近裁剪和完整的三维裁剪还没有加入。若三角形任意顶点位于相机后方，当前实现会跳过整个三角形。可以运行下面的命令单独测试光栅化器和 MVP 变换，不会打开窗口。
+直接构造二维 `ScreenVertex` 时，`inverse_w` 默认为 1，颜色仍按屏幕坐标线性插值。当前每个像素采样一次，不进行背面剔除。运行下面的命令可单独测试光栅化器和 MVP 管线，无需打开窗口。
 
 ```powershell
 ctest --test-dir build -R "rasterizer|pipeline" --output-on-failure
@@ -103,27 +123,53 @@ framebuffer size in pixels to update the viewport when the window resizes.
 
 The math library in `include/games101/math/` and `src/math/` has no third-party dependencies.
 
+## OBJ meshes
+
+The default scene is a rotating cube. CMake copies `assets/cube.obj` to
+`assets/` beside the executable. Pass `--obj` to load another file relative
+to the working directory. The viewer loads the mesh once, centers its
+bounding box and scales it uniformly using the farthest vertex.
+
+```powershell
+.\bin\renderer.exe --obj .\assets\cube.obj
+```
+
+1. `src/renderer/obj_loader.cpp` reads positions, 2D UVs, normals and faces.
+   Faces can use `v`, `v/vt`, `v//vn` or `v/vt/vn`. Positive indices start
+   at 1. Negative indices count back from the last entry before the face.
+2. `Mesh` shares vertices with matching position, UV and normal indices.
+   Each corner of the cube has three face normals, so 8 positions yield
+   24 vertices. A triangle fan splits the 6 quads into 12 triangles.
+3. In `src/renderer/mesh_renderer.cpp`, `draw_mesh` sends each indexed
+   triangle to `draw_transformed_triangle`. It uses vertex colors by default.
+   The viewer chooses `MeshColor::FaceDirection` for preview colors based
+   on the cross product of two edges.
+
+Only convex polygons are supported for triangulation. The loader stores UVs
+and normals. Texture sampling, MTL materials and lighting are pending.
+
 ## CPU triangle rasterization
 
-The window shows one triangle rasterized by the CPU. It rotates around the Y
-axis continuously. Resize the window to see the triangle stay centered and
-keep its proportions.
+Run `bin/renderer.exe --triangle` for the rotating triangle. The `--clip-demo`
+option moves the near plane from 0.1 to 2.75 units from the camera. The closest
+corner is clipped as it rotates toward the camera.
 
-`draw_scene` in `src/main.cpp` supplies three-dimensional vertices. The
-pipeline transforms them to `ScreenVertex` values, which contain pixel
-coordinates, depth and an RGB color. `draw_triangle` in
-`src/renderer/rasterizer.cpp` runs on the CPU.
+For the triangle demonstrations, `draw_scene` supplies model-space vertices and the MVP matrix. In
+`src/renderer/pipeline.cpp`, Sutherland–Hodgman clipping intersects the polygon
+with all six homogeneous clip planes before perspective division. Each new
+vertex uses the same edge parameter for position and floating-point color.
+The pipeline maps the result to the viewport and submits a triangle fan.
 
 1. Normalize winding and intersect the bounding box with the framebuffer.
 2. Evaluate three signed edge functions at pixel centers (x + 0.5, y + 0.5).
    The top-left rule assigns samples on a shared edge to one triangle.
 3. Divide the three edge values by the signed double area to obtain barycentric
-   weights. Interpolate color and depth, then test depth before writing.
+   weights. Interpolate NDC depth directly in screen space.
+4. Interpolate color divided by w and reciprocal w separately, then divide
+   the first result by the second. Update the pixel only if depth passes.
 
-This first stage uses affine interpolation in screen space, one sample per
-pixel and no back-face culling. Near clipping and complete 3D clipping are
-still separate steps to add. If any vertex is behind the camera, the current
-pipeline skips the whole triangle. Run
+Direct screen-space vertices default to `inverse_w = 1` for affine color
+interpolation. The rasterizer uses one sample per pixel and no back-face culling. Run
 `ctest --test-dir build -R "rasterizer|pipeline" --output-on-failure` to check
 the rasterizer and MVP pipeline without opening a window.
 

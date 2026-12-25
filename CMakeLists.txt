@@ -38,6 +38,13 @@ add_library(rasterizer STATIC
 target_link_libraries(rasterizer PUBLIC framebuffer)
 target_link_libraries(rasterizer PUBLIC math)
 
+add_library(mesh STATIC
+    src/renderer/obj_loader.cpp
+    src/renderer/mesh_renderer.cpp
+)
+target_link_libraries(mesh PUBLIC rasterizer)
+target_compile_features(mesh PUBLIC cxx_std_17)
+
 add_executable(rasterizer_tests tests/rasterizer_tests.cpp)
 target_link_libraries(rasterizer_tests PRIVATE rasterizer)
 add_test(NAME rasterizer_tests COMMAND rasterizer_tests)
@@ -45,6 +52,10 @@ add_test(NAME rasterizer_tests COMMAND rasterizer_tests)
 add_executable(pipeline_tests tests/pipeline_tests.cpp)
 target_link_libraries(pipeline_tests PRIVATE rasterizer)
 add_test(NAME pipeline_tests COMMAND pipeline_tests)
+
+add_executable(obj_loader_tests tests/obj_loader_tests.cpp)
+target_link_libraries(obj_loader_tests PRIVATE mesh)
+add_test(NAME obj_loader_tests COMMAND obj_loader_tests "$<TARGET_FILE_DIR:renderer>/assets/cube.obj")
 
 find_package(glfw3 CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
@@ -57,4 +68,12 @@ add_executable(renderer
 target_compile_features(renderer PRIVATE cxx_std_17)
 target_include_directories(renderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
-target_link_libraries(renderer PRIVATE rasterizer glfw OpenGL::GL)
+target_link_libraries(renderer PRIVATE mesh glfw OpenGL::GL)
+
+if(CMAKE_CONFIGURATION_TYPES)
+    foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
+        configure_file(assets/cube.obj "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${config}/assets/cube.obj" COPYONLY)
+    endforeach()
+else()
+    configure_file(assets/cube.obj "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/assets/cube.obj" COPYONLY)
+endif()
